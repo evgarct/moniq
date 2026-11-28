@@ -11,7 +11,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
@@ -77,13 +77,18 @@ fun Modifier.rise(delayMs: Int = 0, key: Any? = Unit, distance: Int = 20, durati
     }
 }
 
-/** A tap target that sinks to 95% while held, with no ripple. */
+/**
+ * A tap target that sinks to 95% while held, with no ripple. With [onLongClick] a long press runs
+ * it instead, with a firm haptic, so a row can tap to edit and hold for more actions.
+ */
 fun Modifier.tap(
     enabled: Boolean = true,
     scale: Float = .95f,
     haptic: Boolean = false,
     role: Role? = Role.Button,
     label: String? = null,
+    longLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
     val source = remember { MutableInteractionSource() }
@@ -95,7 +100,20 @@ fun Modifier.tap(
             scaleX = size
             scaleY = size
         }
-        .clickable(interactionSource = source, indication = null, enabled = enabled, role = role, onClickLabel = label) {
+        .combinedClickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClickLabel = label,
+            onLongClickLabel = longLabel,
+            onLongClick = onLongClick?.let { long ->
+                {
+                    feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    long()
+                }
+            },
+        ) {
             if (haptic) feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             onClick()
         }

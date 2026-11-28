@@ -20,7 +20,7 @@ Setup and code layout: [`android/README.md`](../android/README.md).
 
 - **Today's list** carries every overdue plan on today's date, marked "Overdue", so nothing planned can fall off screen. The word "Today" appears once, in the headline; the list is only titled when another day is selected.
 - **Not on Today for now**: the "still planned" total and the AI shortfall note from the canvas were removed at the owner's request to keep the start screen open.
-- **Row actions**: tap opens the action sheet. Swipe right marks a plan paid; swipe left skips a recurring occurrence.
+- **Row actions**: a tap opens the edit sheet straight away (Edit occurrence for a recurring plan); a long press, with a firm haptic, opens the action sheet. The same holds for wallet history rows. Swipe right marks a plan paid; swipe left skips a recurring occurrence.
 - **Deleting** asks for a second tap. A recurring entry offers Skip, Edit occurrence, Edit series, Pause or Resume, and Delete series.
 - **Debt payments** to a loan or mortgage take principal and interest as two amounts; a credit card takes one.
 - **Amounts** show cents only when they exist. Totals never mix currencies.

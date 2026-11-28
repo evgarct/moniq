@@ -231,7 +231,8 @@ fun TodayScreen(state: AppState, snapshot: Snapshot, refreshing: Boolean, email:
                     TxRow(
                         snapshot, tx, today,
                         Modifier.animateItem(placementSpec = tween(400, easing = Motion.Out)).padding(top = 20.dp).rise(index * 60, key = dayKey),
-                        onClick = { state.openMenu(tx) },
+                        onClick = { state.editTx(tx) },
+                        onLongClick = { state.openMenu(tx) },
                         onSwipeRight = { state.repo.markPaid(tx) },
                         onSwipeLeft = if (tx.scheduleId != null) ({ state.repo.skip(tx) }) else null,
                     )
@@ -245,7 +246,7 @@ fun TodayScreen(state: AppState, snapshot: Snapshot, refreshing: Boolean, email:
                     TxRow(
                         snapshot, tx, today,
                         Modifier.animateItem(placementSpec = tween(400, easing = Motion.Out)).padding(top = 20.dp).rise((items.planned.size + index) * 60, key = dayKey),
-                        onClick = { state.openMenu(tx) }, onSwipeRight = null, onSwipeLeft = null,
+                        onClick = { state.editTx(tx) }, onLongClick = { state.openMenu(tx) }, onSwipeRight = null, onSwipeLeft = null,
                     )
                 }
             }
@@ -262,8 +263,9 @@ private fun ListHeading(title: String, count: Int, modifier: Modifier = Modifier
 }
 
 /**
- * One transaction: at most two lines. Swiping right confirms a plan, swiping left skips a
- * recurring occurrence; the action fires once the row passes a third of its width.
+ * One transaction: at most two lines. A tap edits it and a long press opens all its actions.
+ * Swiping right confirms a plan, swiping left skips a recurring occurrence; the action fires once
+ * the row passes a third of its width.
  */
 @Composable
 fun TxRow(
@@ -272,6 +274,7 @@ fun TxRow(
     today: LocalDate,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onSwipeRight: (() -> Unit)?,
     onSwipeLeft: (() -> Unit)?,
 ) {
@@ -322,7 +325,7 @@ fun TxRow(
                         },
                     ) else Modifier,
                 )
-                .tap(scale = .98f, label = "Actions", onClick = onClick),
+                .tap(scale = .98f, label = "Edit", longLabel = "Actions", onLongClick = onLongClick, onClick = onClick),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
