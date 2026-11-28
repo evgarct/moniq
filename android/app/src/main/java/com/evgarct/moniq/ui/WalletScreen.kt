@@ -1,6 +1,8 @@
 package com.evgarct.moniq.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.res.stringResource
+import com.evgarct.moniq.R
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -143,7 +145,7 @@ fun WalletScreen(state: AppState, snapshot: Snapshot, wallet: Account, onBack: (
 private fun HistoryLine(snapshot: Snapshot, wallet: Account, row: HistoryRow, modifier: Modifier = Modifier, onLongClick: () -> Unit, onClick: () -> Unit) {
     val palette = LocalPalette.current
     val tx = row.tx
-    Row(modifier.fillMaxWidth().tap(scale = .98f, label = "Edit", longLabel = "Actions", onLongClick = onLongClick, onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.Top) {
+    Row(modifier.fillMaxWidth().tap(scale = .98f, label = stringResource(R.string.tx_action_edit), longLabel = stringResource(R.string.tx_action_more), onLongClick = onLongClick, onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.Top) {
         CategoryGlyph(snapshot.txIcon(tx), Modifier.padding(top = 2.dp))
         Column(Modifier.weight(1f).padding(start = 14.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             T(snapshot.txTitle(tx), sans(17, 500), maxLines = 1)

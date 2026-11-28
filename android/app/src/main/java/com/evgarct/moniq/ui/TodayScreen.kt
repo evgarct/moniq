@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -284,6 +285,8 @@ fun TxRow(
     val offset = remember(tx.id) { Animatable(0f) }
     var armed by remember(tx.id) { mutableStateOf(0) }
     val overdue = tx.status == "planned" && tx.occurredAt < today.iso()
+    val editLabel = stringResource(R.string.tx_action_edit)
+    val moreLabel = stringResource(R.string.tx_action_more)
 
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val threshold = constraints.maxWidth * .28f
@@ -325,7 +328,7 @@ fun TxRow(
                         },
                     ) else Modifier,
                 )
-                .tap(scale = .98f, label = "Edit", longLabel = "Actions", onLongClick = onLongClick, onClick = onClick),
+                .tap(scale = .98f, label = editLabel, longLabel = moreLabel, onLongClick = onLongClick, onClick = onClick),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
