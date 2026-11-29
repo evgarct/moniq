@@ -53,6 +53,7 @@ import com.evgarct.moniq.domain.spendableWallets
 import com.evgarct.moniq.domain.txCurrency
 import com.evgarct.moniq.domain.txTitle
 import com.evgarct.moniq.wallet.Capture
+import com.evgarct.moniq.wallet.CaptureSource
 import com.evgarct.moniq.domain.shortLabel
 import com.evgarct.moniq.wallet.Notifier
 import com.evgarct.moniq.wallet.WalletNotificationListenerService
@@ -166,7 +167,7 @@ private fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
-/** Profile: Google Wallet capture, its card rules and log, the lock, and signing out. */
+/** Profile: Bank & Google Wallet capture, card rules and log, the lock, and signing out. */
 @Composable
 fun SettingsSheet(state: AppState, snapshot: Snapshot?, captures: List<Capture>, email: String, canLock: Boolean) {
     val palette = LocalPalette.current
@@ -188,14 +189,14 @@ fun SettingsSheet(state: AppState, snapshot: Snapshot?, captures: List<Capture>,
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
                 T(email, sans(15), color = palette.mute, maxLines = 1)
 
-                SectionHeading("01", "Google Wallet", Modifier.padding(top = 32.dp, bottom = 12.dp))
+                SectionHeading("01", "Auto-capture", Modifier.padding(top = 32.dp, bottom = 12.dp))
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                     PathIcon(Glyph.BELL)
                     Column(Modifier.weight(1f).padding(start = 14.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        T(if (listening) "Recording card payments" else "Capture is off", sans(17, 500))
+                        T(if (listening) "Listening to Wallet & banks" else "Capture is off", sans(17, 500))
                         T(
-                            if (listening) "Hermes records each payment from a linked card on its own and tells you what it did."
-                            else "Allow notification access so Moniq can read Wallet payments.",
+                            if (listening) "Hermes reads Google Wallet, Revolut, and Raiffeisenbank CZ & RU and records each transaction."
+                            else "Allow notification access so Moniq can read Wallet and bank notifications.",
                             sans(14), color = palette.mute,
                         )
                     }
@@ -206,8 +207,24 @@ fun SettingsSheet(state: AppState, snapshot: Snapshot?, captures: List<Capture>,
                         context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }
+                Label("Banks", Modifier.padding(top = 20.dp, bottom = 4.dp))
+                CaptureSource.bankSources.forEach { source ->
+                    val matched = source.candidateWallets(snapshot)
+                    val walletsText = if (matched.isNotEmpty()) {
+                        matched.joinToString(", ") { it.name }
+                    } else {
+                        source.defaultWalletNames.joinToString(", ")
+                    }
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PathIcon(Glyph.CASH)
+                        Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            T(source.label, sans(16, 500), maxLines = 1)
+                            T(walletsText, sans(13), color = palette.mute, maxLines = 1)
+                        }
+                    }
+                }
                 if (cards.isNotEmpty()) {
-                    Label("Cards", Modifier.padding(top = 20.dp, bottom = 4.dp))
+                    Label("Wallet cards", Modifier.padding(top = 20.dp, bottom = 4.dp))
                     cards.toSortedMap().forEach { (last4, walletId) ->
                         Row(Modifier.fillMaxWidth().height(50.dp), verticalAlignment = Alignment.CenterVertically) {
                             PathIcon(Glyph.CARD)
@@ -220,23 +237,30 @@ fun SettingsSheet(state: AppState, snapshot: Snapshot?, captures: List<Capture>,
                         }
                     }
                 }
-                val recent = captures.take(6)
+                val recent = captures.take(8)
                 if (recent.isNotEmpty()) {
                     Label("Latest", Modifier.padding(top = 20.dp, bottom = 4.dp))
                     recent.forEach { capture ->
-                        val status = when (capture.state) {
-                            "recorded" -> "In chat"
-                            "queued" -> "Hermes…"
-                            "ignored" -> "Link card"
+                        val linkable = capture.state == "ignored" && capture.captureSource == CaptureSource.GOOGLE_WALLET && capture.last4 != null
+                        val status = when {
+                            capture.state == "recorded" && capture.hermesStatus == "needs_review" -> "Review"
+                            capture.state == "recorded" -> "In chat"
+                            capture.state == "queued" -> "Hermes…"
+                            capture.state == "duplicate" -> "Duplicate"
+                            capture.state == "merged" -> "Bundled"
+                            linkable -> "Link card"
+                            capture.state == "ignored" -> "Ignored"
                             else -> "No answer"
                         }
-                        // The only thing ever asked of the user: once, which wallet a new card pays from.
-                        val linkable = capture.state == "ignored" && capture.last4 != null
                         Row(
-                            Modifier.fillMaxWidth().height(50.dp).then(if (linkable) Modifier.tap(scale = .98f) { linking = capture } else Modifier),
+                            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 4.dp)
+                                .then(if (linkable) Modifier.tap(scale = .98f) { linking = capture } else Modifier),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            T(capture.merchant.ifBlank { "Wallet payment" }, sans(16, 500), Modifier.weight(1f).padding(end = 12.dp), maxLines = 1)
+                            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                T(capture.merchant.ifBlank { capture.sourceLabel }, sans(16, 500), maxLines = 1)
+                                T(capture.sourceLabel, sans(12), color = palette.mute, maxLines = 1)
+                            }
                             if (capture.amount != null && capture.currency != null) T(formatMoney(capture.amount, capture.currency), sans(15), Modifier.padding(end = 12.dp), maxLines = 1)
                             T(status, sans(13, 500), Modifier.width(78.dp), if (linkable) palette.terraInk else palette.mute, maxLines = 1, align = androidx.compose.ui.text.style.TextAlign.End)
                         }

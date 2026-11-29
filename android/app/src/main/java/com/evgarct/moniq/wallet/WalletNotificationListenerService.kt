@@ -12,115 +12,270 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import com.evgarct.moniq.BuildConfig
 import com.evgarct.moniq.MoniqApp
 import com.evgarct.moniq.data.ApiException
+import kotlinx.coroutines.delay
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Captures Google Wallet payment notifications and hands them to Hermes, which records them in
- * Moniq on its own: it reconciles against the ledger, picks the category and writes the entry.
- * The app only applies the deterministic gates in [CaptureRules] and shows the outcome.
+ * Captures payment and bank notifications from Google Wallet, Revolut, Czech Raiffeisenbank and
+ * Russian Raiffeisenbank and hands them to Hermes, which reconciles and records them in Moniq on
+ * its own. The app applies deterministic noise/card/repeat gates, bundles closely arriving paired
+ * notifications (e.g. Google Wallet EUR + Revolut CZK) and serializes Hermes turns.
  */
 class WalletNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val fromWallet = sbn.packageName == WALLET_PACKAGE
-        // Debug builds accept `adb shell cmd notification post -t <merchant> moniq-wallet-test <text>`.
-        val fromTest = BuildConfig.DEBUG && sbn.packageName == "com.android.shell" && sbn.tag == TEST_TAG
-        if (!fromWallet && !fromTest) return
-        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val (source, fromTest) = resolveSource(sbn) ?: return
+        val flags = sbn.notification.flags
+        if (flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (flags and Notification.FLAG_ONGOING_EVENT != 0) return
 
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+        val bigOrText = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
             ?.toString()?.trim().orEmpty()
+        val text = bigOrText.ifEmpty {
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+                ?.joinToString("\n")
+                .orEmpty()
+        }
         if (title.isEmpty() && text.isEmpty()) return
 
+        val channelId = sbn.notification.channelId
         // A test notification is always handed over read-only, so a debug run can never write to the ledger.
-        ingest(applicationContext, title, text, sbn.postTime, readOnly = fromTest)
+        ingest(applicationContext, title, text, sbn.postTime, source = source, channelId = channelId, readOnly = fromTest)
+    }
+
+    private fun resolveSource(sbn: StatusBarNotification): Pair<CaptureSource, Boolean>? {
+        CaptureSource.fromPackage(sbn.packageName)?.let { return it to false }
+        // Debug builds accept `adb shell cmd notification post -t <title> <tag> <text>`.
+        if (BuildConfig.DEBUG && sbn.packageName == "com.android.shell") {
+            val testSource = when (sbn.tag) {
+                TEST_TAG -> CaptureSource.GOOGLE_WALLET
+                TEST_TAG_REVOLUT -> CaptureSource.REVOLUT
+                TEST_TAG_RBCZ -> CaptureSource.RAIFFEISEN_CZ
+                TEST_TAG_RBRU -> CaptureSource.RAIFFEISEN_RU
+                else -> null
+            }
+            if (testSource != null) return testSource to true
+        }
+        return null
     }
 
     companion object {
         const val WALLET_PACKAGE = "com.google.android.apps.walletnfcrel"
         const val TEST_TAG = "moniq-wallet-test"
+        const val TEST_TAG_REVOLUT = "moniq-revolut-test"
+        const val TEST_TAG_RBCZ = "moniq-rbcz-test"
+        const val TEST_TAG_RBRU = "moniq-rbru-test"
+        private const val DRAIN_WORK_NAME = "moniq-capture-drain"
 
-        fun ingest(context: Context, title: String, text: String, postedAt: Long, readOnly: Boolean = false) {
+        fun ingest(
+            context: Context,
+            title: String,
+            text: String,
+            postedAt: Long,
+            source: CaptureSource = CaptureSource.GOOGLE_WALLET,
+            channelId: String? = null,
+            readOnly: Boolean = false,
+        ) {
             val app = context.applicationContext as MoniqApp
             if (app.sessions.current == null) return // signed out: nothing to record into
-            val parsed = WalletParser.parse(title, text)
-            val id = WalletParser.captureId(postedAt, title, text)
+            val parsed = WalletParser.parse(title, text, source)
+            if (NotificationFilter.shouldDrop(source, channelId, title, text, parsed)) return
+
+            val id = WalletParser.captureId(postedAt, title, text, source)
             val snapshot = app.repo.cachedSnapshotBlocking()
             snapshot?.let(app.captures::seedCards)
-            val capture = CaptureRules.decide(parsed, id, title, text, postedAt, snapshot, app.captures)
+            val now = System.currentTimeMillis()
+            val capture = CaptureRules.decide(parsed, id, title, text, postedAt, snapshot, app.captures, source, channelId, now)
                 .let { if (readOnly) it.copy(possibleRepeat = true) else it }
             if (!app.captures.insert(capture)) return // the same notification delivered again
-            if (capture.state == "queued") enqueue(context, capture.id)
+            if (capture.state == "queued") {
+                // If this notification pairs with an already-queued capture, tighten both readyAt
+                // timestamps so the combined bundle dispatches promptly instead of waiting out the full window.
+                val paired = app.captures.queued().filter { CaptureRules.canBundle(it, capture, snapshot) }
+                if (paired.isNotEmpty()) {
+                    val fastReadyAt = now + CaptureRules.PAIRED_DELAY_MS
+                    val ids = paired.map { it.id }.toSet() + capture.id
+                    app.captures.updateMany(ids) { item ->
+                        item.copy(readyAt = minOf(item.readyAt, fastReadyAt))
+                    }
+                }
+                enqueueDrain(context)
+            }
         }
 
+        /** Immediately dispatch a specific queued capture (e.g. after linking an unknown card in Settings). */
         fun enqueue(context: Context, captureId: String) {
+            val app = context.applicationContext as MoniqApp
+            app.captures.update(captureId) { it.copy(readyAt = 0L) }
+            enqueueDrain(context)
+        }
+
+        /**
+         * Serialized single-lane drain queue: APPEND_OR_REPLACE guarantees only one worker runs at
+         * a time (eliminating Wallet-vs-Bank race conditions) while never dropping work that arrives
+         * as an active worker is finishing.
+         */
+        fun enqueueDrain(context: Context) {
             val request = OneTimeWorkRequestBuilder<CaptureWorker>()
-                .setInputData(workDataOf(CaptureWorker.KEY_ID to captureId))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork("capture-$captureId", ExistingWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(DRAIN_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
     }
 }
 
 /**
- * Sends one queued capture to Hermes and stores what it did. Hermes is reachable only inside the
- * tailnet, so an unreachable host is retried with backoff rather than treated as a failure.
+ * Drains queued captures one bundle at a time, waiting out each capture's short coalesce window so
+ * paired Google Wallet + bank notifications (or two legs of an own-wallet transfer) are sent in one
+ * Hermes turn. Hermes is reachable only inside the tailnet, so network errors retry with backoff.
  */
 class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as MoniqApp
-        val id = inputData.getString(KEY_ID) ?: return Result.failure()
-        val capture = app.captures.find(id) ?: return Result.failure()
-        if (capture.state != "queued") return Result.success()
-        if (!app.net.hermesConfigured) {
-            finish(app, id, "failed", "Hermes is not configured in this build, so this payment was not recorded.")
-            return Result.failure()
-        }
-        val snapshot = app.repo.cachedSnapshotBlocking()
-        val wallet = snapshot?.account(capture.walletId)
-        if (wallet == null) {
-            app.captures.update(id) { it.copy(state = "ignored", reason = "The card's wallet no longer exists") }
-            return Result.failure()
-        }
-        val prompt = CaptureRules.hermesPrompt(capture, wallet.name, snapshot.category(capture.categoryId)?.name)
 
-        return try {
-            // One session per notification and one idempotency key per exact request: a retry after
-            // a lost answer replays Hermes's first reply instead of recording the payment twice,
-            // while a hand-corrected resend (different wallet or category) is a new request.
-            val key = "moniq-wallet-$id-${Integer.toHexString(prompt.hashCode())}"
-            val reply = app.net.hermesComplete("api-moniq-wallet-${id.replace("-", "").take(20)}", key, prompt)
-            // Whatever Hermes decided, its words are the whole outcome: they go to the chat as they are.
-            finish(app, id, "recorded", CaptureRules.readReply(reply))
-            runCatching { app.repo.refresh(silent = true) }
-            Result.success()
-        } catch (error: ApiException) {
-            if ((error.status in 500..599 || error.status == 429) && runAttemptCount < 6) return Result.retry()
-            finish(app, id, "failed", "Hermes did not take this payment: ${error.message ?: "request refused"}")
-            Result.failure()
-        } catch (_: IOException) {
-            if (runAttemptCount < 20) Result.retry() else {
-                finish(app, id, "failed", "Hermes stayed out of reach, so this payment was not recorded. Is Tailscale on?")
-                Result.failure()
+        while (true) {
+            val head = app.captures.queued().firstOrNull() ?: return Result.success()
+
+            // Wait out the short coalesce window in small steps so pairing wakes up quickly.
+            while (true) {
+                val current = app.captures.find(head.id) ?: break
+                if (current.state != "queued") break
+                val remaining = current.readyAt - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                delay(minOf(remaining, 500L))
+            }
+
+            val freshHead = app.captures.find(head.id)
+            if (freshHead == null || freshHead.state != "queued") continue
+
+            var snapshot = app.repo.cachedSnapshotBlocking()
+            if (snapshot == null) {
+                runCatching { app.repo.refresh(silent = true) }
+                snapshot = app.repo.cachedSnapshotBlocking()
+            }
+            snapshot?.let(app.captures::seedCards)
+
+            val companions = app.captures.queued().filter { CaptureRules.canBundle(freshHead, it, snapshot) }
+            val bundle = (listOf(freshHead) + companions).sortedBy { it.postedAt }
+            val primary = bundle.first()
+            val bundleIds = bundle.map { it.id }.toSet()
+
+            if (!app.net.hermesConfigured) {
+                finishBundle(
+                    app, bundle, "failed", "failed",
+                    "Hermes is not configured in this build, so this payment was not recorded.",
+                    snapshot,
+                )
+                continue
+            }
+
+            // If this is a standalone Google Wallet capture whose linked wallet was deleted, ignore it.
+            if (bundle.size == 1 && primary.captureSource == CaptureSource.GOOGLE_WALLET && snapshot?.account(primary.walletId) == null) {
+                app.captures.update(primary.id) { it.copy(state = "ignored", reason = "The card's wallet no longer exists") }
+                continue
+            }
+
+            val recent = CaptureRules.recentContext(bundle, app.captures.items.value, snapshot)
+            val prompt = CaptureRules.hermesPrompt(bundle, snapshot, recent)
+
+            try {
+                // One session per primary notification and one idempotency key per exact prompt:
+                // a retry after a lost answer replays Hermes's first reply instead of recording twice.
+                val key = "moniq-wallet-${primary.id}-${Integer.toHexString(prompt.hashCode())}"
+                val reply = app.net.hermesComplete("api-moniq-wallet-${primary.id.replace("-", "").take(20)}", key, prompt)
+                val status = CaptureRules.parseStatus(reply)
+                val message = CaptureRules.readReply(reply)
+                val state = when (status) {
+                    "duplicate" -> "duplicate"
+                    "ignored" -> "ignored"
+                    "failed" -> "failed"
+                    else -> "recorded"
+                }
+                finishBundle(app, bundle, state, status, message, snapshot)
+                if (state == "recorded" && status != "needs_review") {
+                    runCatching { app.repo.refresh(silent = true) }
+                }
+            } catch (error: ApiException) {
+                val attempts = primary.attempts + 1
+                if ((error.status in 500..599 || error.status == 429) && attempts < 6) {
+                    app.captures.updateMany(bundleIds) { it.copy(attempts = attempts) }
+                    return Result.retry()
+                }
+                finishBundle(
+                    app, bundle, "failed", "failed",
+                    "Hermes did not take this payment: ${error.message ?: "request refused"}",
+                    snapshot,
+                )
+            } catch (_: IOException) {
+                val attempts = primary.attempts + 1
+                if (attempts < 20) {
+                    app.captures.updateMany(bundleIds) { it.copy(attempts = attempts) }
+                    return Result.retry()
+                }
+                finishBundle(
+                    app, bundle, "failed", "failed",
+                    "Hermes stayed out of reach, so this payment was not recorded. Is Tailscale on?",
+                    snapshot,
+                )
             }
         }
     }
 
-    private fun finish(app: MoniqApp, id: String, state: String, message: String) {
-        app.captures.update(id) { it.copy(state = state, reason = message, answeredAt = System.currentTimeMillis()) }
-        app.captures.find(id)?.let { Notifier.report(applicationContext, it, message) }
-    }
+    private fun finishBundle(
+        app: MoniqApp,
+        bundle: List<Capture>,
+        state: String,
+        hermesStatus: String?,
+        message: String,
+        snapshot: com.evgarct.moniq.data.Snapshot?,
+    ) {
+        val primary = bundle.first()
+        val companions = bundle.drop(1)
+        val now = System.currentTimeMillis()
 
-    companion object {
-        const val KEY_ID = "capture_id"
+        // Prefer home-currency amount from any bundled notification (e.g. Revolut's CZK alongside Wallet's EUR).
+        val allAmounts = bundle.flatMap { it.amounts }
+            .distinctBy { "${it.currency}:${"%.2f".format(java.util.Locale.US, it.amount)}" }
+        val preferredCurrency = snapshot?.account(primary.walletId)?.currency
+            ?: bundle.firstNotNullOfOrNull { it.captureSource.homeCurrency }
+        val bestMoney = WalletParser.pickPrimaryAmount(allAmounts, preferredCurrency)
+        val companionSources = companions.map { it.source }.distinct()
+
+        app.captures.update(primary.id) { item ->
+            item.copy(
+                state = state,
+                hermesStatus = hermesStatus,
+                reason = message,
+                answeredAt = now,
+                bundleSources = companionSources,
+                amount = bestMoney?.amount ?: item.amount,
+                currency = bestMoney?.currency ?: item.currency,
+                amounts = allAmounts.ifEmpty { item.amounts },
+            )
+        }
+        companions.forEach { companion ->
+            app.captures.update(companion.id) { item ->
+                item.copy(
+                    state = "merged",
+                    bundledWithId = primary.id,
+                    hermesStatus = hermesStatus,
+                    reason = "Bundled with ${primary.captureSource.label}",
+                    answeredAt = now,
+                )
+            }
+        }
+
+        // Duplicate and ignored bank notices stay quiet in the chat/log without buzzing the phone.
+        if (!CaptureRules.isSilentStatus(hermesStatus)) {
+            app.captures.find(primary.id)?.let { Notifier.report(applicationContext, it, message) }
+        }
     }
 }

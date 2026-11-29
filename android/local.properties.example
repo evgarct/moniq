@@ -12,5 +12,6 @@ hermes.api.url=https://hermes.safronov.dev/agent
 hermes.api.key=
 
 # Google Wallet cards whose payments Hermes records: "last4:Moniq wallet name", comma separated.
-# A payment from any other card is kept as "Not linked" and never sent on its own.
+# Example: 5583:Revolut,3261:Income Vault,2587:Credit Card
+# A payment from any other Google Wallet card is kept as "Not linked" and never sent on its own.
 wallet.cards=

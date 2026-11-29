@@ -1,7 +1,7 @@
 # Moniq for Android
 
 The native Moniq app (`com.evgarct.moniq`): Today, Balance, wallet history, the transaction
-form, the Hermes chat and Google Wallet payment capture. Kotlin and Jetpack Compose, one module.
+form, the Hermes chat and automatic payment/bank notification capture. Kotlin and Jetpack Compose, one module.
 
 Product and design notes live in [`docs/android-app.md`](../docs/android-app.md).
 
@@ -28,7 +28,7 @@ Product and design notes live in [`docs/android-app.md`](../docs/android-app.md)
 | --- | --- |
 | `data/` | Models of the finance snapshot, the HTTP layer (Supabase Auth, Moniq API, Hermes stream), the session, and `Repo` with its disk cache and optimistic mutations |
 | `domain/Finance.kt` | Pure selectors and money formatting. Amounts in different currencies are never summed |
-| `wallet/` | Google Wallet capture: notification listener, card and repeat gates, the worker that hands a payment to Hermes, notifications |
+| `wallet/` | Bank & Google Wallet capture: notification listener, noise/card/repeat gates, pairing bundler, serialized Hermes drain worker, notifications |
 | `ui/` | Theme tokens, motion vocabulary, icons, shared components and every screen |
 
 `res/font` bundles Newsreader and Inter (variable fonts from the Google Fonts repository, SIL Open
@@ -42,32 +42,52 @@ sends `Authorization: Bearer <access token>` with `X-Moniq-Client: android`. The
 the single source of truth: the last answer is cached on disk for an instant cold start and every
 mutation returns a fresh snapshot. Mutations are optimistic and roll back to server truth on failure.
 
-## Google Wallet capture
+## Bank & Google Wallet capture
 
-`WalletNotificationListenerService` reads payment notifications of `com.google.android.apps.walletnfcrel`.
-The app hands each payment to Hermes, which records it in Moniq on its own with its
-`moniq-wallet-import` skill: it reconciles the payment against the ledger, marks a matching plan paid
-or creates a new paid expense, and picks the category. Nothing asks the user to confirm.
+`WalletNotificationListenerService` reads notifications from four apps:
 
-The app keeps only the deterministic gates (`CaptureRules`), which an LLM should not be trusted with:
+- **Google Wallet** (`com.google.android.apps.walletnfcrel`): matched by card `last4` (`wallet.cards` + cards linked in You)
+- **Revolut** (`com.revolut.revolut`): `Revolut` and `Pro` (includes CZK conversion on foreign-currency purchases)
+- **Raiffeisenbank CZ** (`cz.rb.app.smartphonebanking`): `Income Vault`, `Savings`, and `Credit Card`
+- **Raiffeisenbank RU** (`ru.raiffeisennews`): `Rouble Pool`
 
-- only a card linked to a Moniq wallet is handed over; a payment from any other card is not sent, and
-  You offers to link that card to a wallet once
+The app hands each captured event to Hermes, which records it in Moniq on its own with its
+`moniq-wallet-import` skill (expenses, income, own-wallet transfers, and debt payments): it reconciles
+against the ledger, marks a matching plan paid or creates a new paid entry, and picks the category.
+Nothing asks the user to confirm.
+
+The app keeps the deterministic gates (`NotificationFilter` and `CaptureRules`), which an LLM should
+not be trusted with:
+
+- non-transaction channels and content (Revolut calls, OTP/3DS confirmation codes, declined attempts,
+  marketing, verification prompts without an amount) are dropped before storage or Hermes
+- for Google Wallet, only a card linked to a Moniq wallet is handed over; any other payment card is
+  kept as "Link card" in You and never sent on its own (newly added `wallet.cards` defaults seed per
+  card without restoring cards the user explicitly forgot)
 - an exact repeat of a notification is dropped by its id
-- an equivalent card, merchant and amount within 120 seconds is handed over read-only
+- closely arriving paired notifications (Google Wallet + its bank app within 20 s, or two bank apps
+  with a matching amount on an own-wallet transfer) are bundled into ONE Hermes turn after a short
+  coalescing delay (10 s normal, 15 s for foreign-currency Google Wallet taps, tightened to 3 s once
+  paired), sharing full context such as Revolut's CZK debit for an EUR tap
+- a late repeat within 120 s (same source, or paired source already recorded in the same currency)
+  is handed over read-only
 
-`CaptureWorker` sends one non-streamed turn per notification with a stable session id and an
-`Idempotency-Key`, so a retry after a lost answer replays Hermes's first reply instead of recording
-twice. The user takes no part: whatever Hermes answers is shown as its message in the Hermes chat
-(under a "Google Wallet" label) and as a notification that opens the chat. If Hermes cannot be
-reached after the retries, that is reported the same way. The skill's trailing `::status` line is
-stripped before display.
+`CaptureWorker` drains queued bundles serially through one WorkManager queue (`APPEND_OR_REPLACE`)
+with a stable session id and `Idempotency-Key`, eliminating Wallet-vs-bank race conditions. Recent
+completed captures from the same bank (last 15 min) are passed as read-only context so a delayed bank
+push can complete an earlier foreign-currency Google Wallet `needs_review`. Whatever Hermes answers is
+shown in the Hermes chat (labeled by source) and as a notification that opens the chat — except
+`::status duplicate` and `::status ignored`, which stay quiet in the chat/log without pushing a
+notification. The skill's trailing `::status` line is stripped before display.
 
-To exercise the pipeline on a debug build: a test notification is always handed over read-only, so
-it reaches Hermes but can never write to the ledger.
+To exercise the pipeline on a debug build (always handed over read-only, so it reaches Hermes without
+writing to the ledger):
 
 ```powershell
-.\scripts\android-debug.ps1 -Action TestWalletNotification -Code "Test Shop" -OutputPath "12,00 Kč with Mastercard 5583"
+.\scripts\android-debug.ps1 -Action TestWalletNotification -Source wallet -Code "BILLA DANKT 0005066" -OutputPath "7.68 € with Revolut Mastercard ••5583"
+.\scripts\android-debug.ps1 -Action TestWalletNotification -Source revolut -Code "BILLA" -OutputPath "Paid €7.68 (192.45 Kč) at BILLA"
+.\scripts\android-debug.ps1 -Action TestWalletNotification -Source rbcz -Code "Raiffeisenbank" -OutputPath "Odchozí platba 5 000 Kč na účet Spoření"
+.\scripts\android-debug.ps1 -Action TestWalletNotification -Source rbru -Code "Райффайзен Онлайн" -OutputPath "Покупка 1 250 ₽ Пятерочка"
 ```
 
 ## Hermes

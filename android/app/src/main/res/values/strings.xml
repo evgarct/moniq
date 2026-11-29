@@ -1,10 +1,10 @@
 <resources>
     <string name="app_name">Moniq</string>
-    <string name="wallet_listener_label">Moniq: Google Wallet payments</string>
-    <string name="channel_wallet_name">Wallet payments</string>
+    <string name="wallet_listener_label">Moniq: Bank &amp; Wallet notifications</string>
+    <string name="channel_wallet_name">Captured payments</string>
     <string name="tx_action_edit">Edit</string>
     <string name="tx_action_more">Actions</string>
     <string name="tx_swipe_paid">Paid</string>
     <string name="tx_swipe_skip">Skip</string>
-    <string name="channel_wallet_description">Payments captured from Google Wallet and recorded in Moniq</string>
+    <string name="channel_wallet_description">Transactions captured from Google Wallet, Revolut and Raiffeisenbank and recorded in Moniq</string>
 </resources>
