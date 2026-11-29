@@ -22,11 +22,22 @@ Moniq uses [GitHub Spec Kit](https://github.com/github/spec-kit) (`specify-cli` 
 4. `/speckit-plan`: technical design. It must name the Storybook stories, the `next-intl` keys, the Supabase migrations (isolated-test-first) and the fintech-handbook rules that apply.
 5. `/speckit-checklist`: requirements quality.
 6. `/speckit-tasks`: ordered tasks. Storybook-first for UI, migrations before code that needs them.
-7. `/speckit-analyze`: read-only consistency check across spec, plan and tasks.
-8. `/speckit-implement`: executes the tasks on a feature branch from fresh `origin/main`.
-9. `/speckit-converge`: repeat with implement until it reports `Converged`.
+7. `/speckit-analyze`: read-only consistency check across spec, plan and tasks. Fix everything it reports.
+8. **Owner review.** Show the spec, plan and tasks with the folder path. No code until the owner says go.
+9. `/speckit-implement`: executes the tasks on a feature branch from fresh `origin/main`.
+10. `/speckit-converge`: repeat with implement until it reports `Converged`.
 
 Each feature still ends the usual way: docs updated, `tsc` + `npm run build` + the relevant tests, a PR with the spec folder included, green CI, and no open review threads before merge.
+
+## Starting a feature
+
+One feature means one branch, one `specs/<NNN-name>/` folder and one PR. The constitution update is always its own PR.
+
+- **Through the Orca bot (default).** The owner writes the idea in the chat of the bot «Спекуля архитектор», or another agent hands it over:
+  `orca orchestration send --to "bot:Спекуля архитектор" --type handoff --subject "<feature>" --body-file <brief.md>`
+  The bot runs the steps above and stops at clarify and at the owner review. Its rules live in `~/.orca/bots/<bot>/SOUL.md` and point back to this file. If the two disagree, this file wins.
+- **Directly in a Claude Code session.** Type the commands above one by one. They are manual-only, so nothing starts on its own.
+- **Phone builds** of an Android feature go through the bot «Гравик курьер».
 
 ## Upgrading
 
