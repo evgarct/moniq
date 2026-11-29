@@ -85,8 +85,10 @@ fun ChatScreen(state: AppState, captures: List<Capture>) {
     val list = rememberLazyListState()
     val messages = state.messages
     val configured = state.app.net.hermesConfigured
-    // What Hermes did with Google Wallet payments on its own, oldest first, above the conversation.
-    val reports = remember(captures) { captures.filter { it.answeredAt > 0 && it.reason != null }.sortedBy { it.answeredAt }.takeLast(8) }
+    // What Hermes did with captured Wallet/bank notifications on its own, oldest first, above the conversation.
+    val reports = remember(captures) {
+        captures.filter { it.answeredAt > 0 && it.reason != null && it.state != "merged" }.sortedBy { it.answeredAt }.takeLast(10)
+    }
     val hasContent = messages.isNotEmpty() || reports.isNotEmpty()
     LaunchedEffect(state.chatOpen, reports.size, messages.size, messages.lastOrNull()?.text?.length, state.thinking) {
         if (hasContent) list.scrollToItem(reports.size + messages.size + 1)
@@ -132,10 +134,11 @@ fun ChatScreen(state: AppState, captures: List<Capture>) {
                         java.time.Instant.ofEpochMilli(report.answeredAt).atZone(java.time.ZoneId.systemDefault())
                             .format(java.time.format.DateTimeFormatter.ofPattern("d MMM · HH:mm", java.util.Locale.ENGLISH))
                     }
-                    Label("Google Wallet · $time", Modifier.padding(start = 24.dp, bottom = 8.dp), Night.mute)
+                    Label("${report.sourceLabel} · $time", Modifier.padding(start = 24.dp, bottom = 8.dp), Night.mute)
+                    val muted = report.state == "failed" || report.state == "duplicate" || report.state == "ignored"
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Box(Modifier.padding(top = 8.dp).size(10.dp).background(if (report.state == "failed") Night.mute else Night.terra, CircleShape))
-                        T(report.reason.orEmpty(), sans(16, lineHeight = 1.55f), Modifier.weight(1f), if (report.state == "failed") Night.mute else Night.ink)
+                        Box(Modifier.padding(top = 8.dp).size(10.dp).background(if (muted) Night.mute else Night.terra, CircleShape))
+                        T(report.reason.orEmpty(), sans(16, lineHeight = 1.55f), Modifier.weight(1f), if (muted) Night.mute else Night.ink)
                     }
                 }
             }

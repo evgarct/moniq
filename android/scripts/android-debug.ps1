@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Android debugging & device helper script for Moniq Wallet.
 .DESCRIPTION
@@ -24,7 +24,9 @@ param (
     [int]$Port = 0,
     [string]$Code = "",
     [string]$DeviceId = "",
-    [string]$OutputPath = ""
+    [string]$OutputPath = "",
+    [ValidateSet('wallet', 'revolut', 'rbcz', 'rbru')]
+    [string]$Source = "wallet"
 )
 
 $ErrorActionPreference = "Stop"
@@ -175,13 +177,19 @@ switch ($Action) {
     }
 
     'TestWalletNotification' {
-        # Debug builds accept a shell-posted notification tagged moniq-wallet-test as a Wallet payment.
-        # -Code is the merchant (title), -OutputPath the text, e.g. "235,00 Kc with Mastercard 5583".
+        # Debug builds accept shell-posted notifications tagged per source (always read-only).
+        # -Source wallet|revolut|rbcz|rbru, -Code is title, -OutputPath is text.
         $dev = Get-TargetDevice
         if (-not $dev) { exit 1 }
+        $tag = switch ($Source) {
+            'revolut' { 'moniq-revolut-test' }
+            'rbcz'    { 'moniq-rbcz-test' }
+            'rbru'    { 'moniq-rbru-test' }
+            default   { 'moniq-wallet-test' }
+        }
         $merchant = if ($Code) { $Code } else { "Moniq Test Shop" }
-        $text = if ($OutputPath) { $OutputPath } else { "12,00 EUR with Mastercard 0000" }
-        & adb -s $dev shell "cmd notification post -S bigtext -t '$merchant' moniq-wallet-test '$text'"
+        $text = if ($OutputPath) { $OutputPath } else { "12,00 EUR with Mastercard 5583" }
+        & adb -s $dev shell "cmd notification post -S bigtext -t '$merchant' $tag '$text'"
     }
 
     'Logcat' {

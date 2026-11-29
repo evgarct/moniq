@@ -13,8 +13,8 @@ Setup and code layout: [`android/README.md`](../android/README.md).
 | Wallet history | A wallet's balance and its paid entries for a month, grouped by day | snapshot transactions |
 | Budget | One sentence from Chronos, each budgeted envelope as a row (likely month-end spend "of" its budget, a line, one caption), two questions that open Hermes with that question asked | `GET /api/finance/forecast` (latest `spending_forecasts` run), cached on disk |
 | Transaction form | Expense, income, transfer (including two currencies), debt payment; paid or planned; repeat and end date | `POST/PATCH /api/transactions`, `PATCH /api/transaction-schedules/{id}` |
-| Hermes | Chat with the Hermes agent, streamed, with fact rows; Hermes's reports about Google Wallet payments appear here on their own | Hermes API server |
-| You | Google Wallet capture status, card rules, capture log, fingerprint lock, sign out | device storage |
+| Hermes | Chat with the Hermes agent, streamed, with fact rows; Hermes's reports about captured Wallet & bank notifications appear here on their own | Hermes API server |
+| You | Auto-capture status, bank sources, Wallet card rules, capture log, fingerprint lock, sign out | device storage |
 
 ## Behaviour worth knowing
 
@@ -48,13 +48,19 @@ sliding indicators 550 ms with one overshoot, count-up 1.2 s, chat reveal 750 ms
 Hermes button, login flood 700 ms then a 550 ms fade. All of it is skipped when the system animation
 scale is zero.
 
-## Google Wallet capture
+## Bank & Google Wallet capture
 
-The app captures the notification and hands it to Hermes with no step for the user. Hermes records the
-payment on its own, and its answer appears as a message in the Hermes chat and as a notification; see
-the README for the gates. This replaced
-the standalone `com.evgarct.moniqwallet` forwarder, the Hermes `wallet` webhook route with its filter
-script, and the Telegram reply. The `moniq-wallet-import` skill stays on the Hermes server (v2).
+The app captures notifications from Google Wallet (`com.google.android.apps.walletnfcrel`), Revolut
+(`com.revolut.revolut` → `Revolut`, `Pro`), Czech Raiffeisenbank (`cz.rb.app.smartphonebanking` →
+`Income Vault`, `Savings`, `Credit Card`), and Russian Raiffeisenbank (`ru.raiffeisennews` →
+`Rouble Pool`), filters out noise (calls, OTP/3DS codes, declined attempts, prompts without an amount),
+bundles paired Google Wallet + bank pushes (e.g. Revolut's CZK conversion for an EUR tap) or two legs
+of an own-wallet transfer, and drains them serially to Hermes. Hermes records expenses, income,
+transfers, and debt payments on its own; its answer appears in the Hermes chat (and as a notification,
+except silent `duplicate` / `ignored` replies). See [`android/README.md`](../android/README.md) for the
+gates. This replaced the standalone `com.evgarct.moniqwallet` forwarder, the Hermes `wallet` webhook
+route with its filter script, and the Telegram reply. The `moniq-wallet-import` skill stays on the
+Hermes server (v3).
 
 ## Not in this version
 

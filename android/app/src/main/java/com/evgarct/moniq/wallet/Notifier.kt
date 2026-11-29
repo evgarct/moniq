@@ -53,7 +53,7 @@ object Notifier {
     }
 
     private fun headline(capture: Capture): String {
-        val place = capture.merchant.ifBlank { "Wallet payment" }
+        val place = capture.merchant.ifBlank { capture.sourceLabel }
         return if (capture.amount != null && capture.currency != null) "$place · ${formatMoney(capture.amount, capture.currency)}" else place
     }
 
