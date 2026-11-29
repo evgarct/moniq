@@ -13,6 +13,7 @@ import com.evgarct.moniq.data.Schedule
 import com.evgarct.moniq.data.Tx
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.evgarct.moniq.domain.parseDate
 import java.time.LocalDate
 
 /** What the Add sheet was opened for. */
@@ -74,6 +75,10 @@ class AppState(val app: MoniqApp) {
         addOpen = true
     }
 
+    /** A tap on a transaction row: straight to its edit sheet (one occurrence for a recurring plan). */
+    fun editTx(tx: Tx) = openAdd(AddRequest(parseDate(tx.occurredAt) ?: LocalDate.now(), edit = tx))
+
+    /** A long press on a transaction row: every action for it. */
     fun openMenu(tx: Tx) {
         menuTx = tx
         menuOpen = true
