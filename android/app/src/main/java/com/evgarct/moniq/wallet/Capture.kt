@@ -14,6 +14,8 @@ import java.text.Normalizer
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Currency
+import java.util.Locale
 import kotlin.math.abs
 
 data class Money(val amount: Double, val currency: String) {
@@ -115,7 +117,9 @@ enum class CaptureSource(
  * `failed`    Hermes could not be reached or refused; [reason] says so
  * `ignored`   an unlinked Google Wallet card, or a non-transaction bank notice Hermes ignored
  *
- * The user is never asked about a payment: Hermes decides, and its answer is the whole outcome.
+ * When a bundle is first dispatched to Hermes, [dispatchedPrompt], [dispatchedKey], and
+ * [dispatchedMemberIds] are frozen and persisted before the network call so retries replay the
+ * exact original request and idempotency key rather than mutating the bundle.
  */
 data class Capture(
     val id: String,
@@ -140,11 +144,16 @@ data class Capture(
     val bundleSources: List<String> = emptyList(),
     val readyAt: Long = 0,
     val attempts: Int = 0,
+    val readOnly: Boolean = false,
+    val dispatchedPrompt: String? = null,
+    val dispatchedKey: String? = null,
+    val dispatchedMemberIds: List<String> = emptyList(),
 ) {
     private val zoned get() = Instant.ofEpochMilli(postedAt).atZone(ZoneId.systemDefault())
     val date: String get() = zoned.toLocalDate().toString()
     val localTime: String get() = zoned.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
     val captureSource: CaptureSource get() = CaptureSource.fromId(source)
+    val isDispatched: Boolean get() = dispatchedKey != null
 
     val sourceLabel: String
         get() {
@@ -165,11 +174,19 @@ data class Capture(
         put("bundleSources", JSONArray(bundleSources))
         put("readyAt", readyAt)
         put("attempts", attempts)
+        put("readOnly", readOnly)
+        put("dispatchedPrompt", dispatchedPrompt ?: JSONObject.NULL)
+        put("dispatchedKey", dispatchedKey ?: JSONObject.NULL)
+        put("dispatchedMemberIds", JSONArray(dispatchedMemberIds))
     }
 
     companion object {
         fun fromJson(o: JSONObject): Capture {
             fun s(key: String) = if (o.isNull(key)) null else o.optString(key).takeIf { it.isNotEmpty() }
+            fun strList(key: String): List<String> {
+                val arr = o.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotEmpty() } }
+            }
             val amount = if (o.isNull("amount")) null else o.optDouble("amount")
             val currency = s("currency")
             val amountsArr = o.optJSONArray("amounts")
@@ -177,12 +194,6 @@ data class Capture(
                 (0 until amountsArr.length()).mapNotNull { i -> amountsArr.optJSONObject(i)?.let(Money::fromJson) }
             } else if (amount != null && currency != null) {
                 listOf(Money(amount, currency))
-            } else {
-                emptyList()
-            }
-            val bundleArr = o.optJSONArray("bundleSources")
-            val bundleSources = if (bundleArr != null) {
-                (0 until bundleArr.length()).mapNotNull { i -> bundleArr.optString(i).takeIf { it.isNotEmpty() } }
             } else {
                 emptyList()
             }
@@ -197,9 +208,13 @@ data class Capture(
                 amounts = parsedAmounts,
                 hermesStatus = s("hermesStatus"),
                 bundledWithId = s("bundledWithId"),
-                bundleSources = bundleSources,
+                bundleSources = strList("bundleSources"),
                 readyAt = o.optLong("readyAt", 0),
                 attempts = o.optInt("attempts", 0),
+                readOnly = o.optBoolean("readOnly", false),
+                dispatchedPrompt = s("dispatchedPrompt"),
+                dispatchedKey = s("dispatchedKey"),
+                dispatchedMemberIds = strList("dispatchedMemberIds"),
             )
         }
     }
@@ -227,8 +242,11 @@ class CaptureStore(private val context: Context) {
     @Synchronized
     fun find(id: String): Capture? = _items.value.firstOrNull { it.id == id }
 
+    /** Queued primary captures eligible for dispatch (already-dispatched retries come first; frozen companions are excluded). */
     @Synchronized
-    fun queued(): List<Capture> = _items.value.filter { it.state == "queued" }.sortedWith(compareBy({ it.readyAt }, { it.postedAt }))
+    fun queued(): List<Capture> = _items.value
+        .filter { it.state == "queued" && it.bundledWithId == null }
+        .sortedWith(compareByDescending<Capture> { it.isDispatched }.thenBy { it.readyAt }.thenBy { it.postedAt })
 
     /** Returns false when this exact notification is already known. */
     @Synchronized
@@ -304,14 +322,16 @@ object WalletParser {
     )
 
     private const val SPACES = "\\s\\u00a0\\u202f"
-    private const val CODES =
-        "CZK|EUR|USD|RUB|GBP|PLN|CHF|HUF|SEK|NOK|DKK|CAD|AUD|JPY|TRY|AED|THB|RON|BGN|RSD|Kč|€|\\$|₽|£|zł|Ft|¥|₺|฿|руб(?:л(?:ей|я|ь))?\\.?|р\\."
+    private const val SYMBOL_CODES = "Kč|€|\\$|₽|£|zł|Ft|¥|₺|฿|руб(?:л(?:ей|я|ь))?\\.?|р\\."
+    private val ISO_CURRENCY_CODES: Set<String> by lazy {
+        Currency.getAvailableCurrencies().map { it.currencyCode.uppercase(Locale.ROOT) }.toSet()
+    }
     private val SUFFIX = Regex(
-        "(?<![\\d.,])(\\d[\\d$SPACES.,]*\\d|\\d)[$SPACES]*($CODES)(?![\\p{L}])",
+        "(?<![\\d.,])(\\d[\\d$SPACES.,]*\\d|\\d)[$SPACES]*($SYMBOL_CODES|[A-Z]{3})(?![\\p{L}])",
         setOf(RegexOption.IGNORE_CASE),
     )
     private val PREFIX = Regex(
-        "(?<![\\p{L}])($CODES)[$SPACES]*(\\d[\\d$SPACES.,]*\\d|\\d)(?![\\d.,])",
+        "(?<![\\p{L}])($SYMBOL_CODES|[A-Z]{3})[$SPACES]*(\\d[\\d$SPACES.,]*\\d|\\d)(?![\\d.,])",
         setOf(RegexOption.IGNORE_CASE),
     )
     private val EXPLICIT_LAST4 = Regex(
@@ -334,8 +354,8 @@ object WalletParser {
         "счета", "сбп", "czk", "eur", "usd", "rub", "gbp", "pln", "chf", "dekuje", "nakup", "dankt",
     )
 
-    fun currencyCode(raw: String): String {
-        val clean = raw.lowercase().trimEnd('.')
+    fun currencyCode(raw: String): String? {
+        val clean = raw.lowercase(Locale.ROOT).trimEnd('.')
         return when {
             clean == "kč" || clean == "czk" -> "CZK"
             clean == "€" || clean == "eur" -> "EUR"
@@ -347,7 +367,8 @@ object WalletParser {
             clean == "¥" || clean == "jpy" -> "JPY"
             clean == "₺" || clean == "try" -> "TRY"
             clean == "฿" || clean == "thb" -> "THB"
-            else -> clean.uppercase()
+            raw.length == 3 && raw.all { it in 'A'..'Z' } && raw in ISO_CURRENCY_CODES -> raw
+            else -> null
         }
     }
 
@@ -376,8 +397,8 @@ object WalletParser {
 
         for ((range, rawNum, rawCur) in candidates) {
             if (overlaps(range)) continue
+            val code = currencyCode(rawCur) ?: continue
             val value = parseNumber(rawNum) ?: continue
-            val code = currencyCode(rawCur)
             hits += AmountHit(Money(value, code), range)
         }
         return hits
@@ -393,14 +414,14 @@ object WalletParser {
 
     /**
      * What the app itself needs from a notification: amounts (including multi-currency pairs like
-     * Revolut's EUR + CZK), any card last4, and a display label. Hermes reads the raw text and
-     * decides everything else.
+     * Revolut's EUR + CZK and any ISO-4217 code), any card last4, and a display label. Hermes
+     * reads the raw text and decides everything else.
      */
     fun parse(title: String, text: String, source: CaptureSource = CaptureSource.GOOGLE_WALLET): Parsed {
         // The amount usually lives in the text; search text first, then title.
         val body = "$text\n$title"
         val hits = findAmounts(body)
-        val amounts = hits.map { it.money }.distinctBy { "${it.currency}:${"%.2f".format(java.util.Locale.US, it.amount)}" }
+        val amounts = hits.map { it.money }.distinctBy { "${it.currency}:${"%.2f".format(Locale.US, it.amount)}" }
         val primary = pickPrimaryAmount(amounts, source.homeCurrency)
         val amountRanges = hits.map { it.range }
 
@@ -420,7 +441,7 @@ object WalletParser {
         val cleanTitle = title.trim().replace(Regex("\\s+"), " ")
         val cleanText = text.trim().replace(Regex("\\s+"), " ")
         val merchant = when {
-            cleanTitle.isNotEmpty() && cleanTitle.lowercase() !in GENERIC_TITLES -> cleanTitle
+            cleanTitle.isNotEmpty() && cleanTitle.lowercase(Locale.ROOT) !in GENERIC_TITLES -> cleanTitle
             cleanText.isNotEmpty() -> cleanText.take(64)
             else -> cleanTitle
         }
@@ -436,12 +457,12 @@ object WalletParser {
 
     /** Stable key for "the same shop": case, accents and a trailing branch number do not matter. */
     fun merchantKey(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFKD)
-        .replace(Regex("\\p{M}+"), "").lowercase().replace(Regex("\\s+\\d+\\s*$"), "").replace(Regex("\\s+"), " ").trim()
+        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT).replace(Regex("\\s+\\d+\\s*$"), "").replace(Regex("\\s+"), " ").trim()
 
     /** Significant merchant tokens for cross-source matching (e.g. "BILLA DANKT 0005066" ↔ "Paid €7.68 at BILLA"). */
     fun merchantTokens(text: String): Set<String> = Normalizer.normalize(text, Normalizer.Form.NFKD)
         .replace(Regex("\\p{M}+"), "")
-        .lowercase()
+        .lowercase(Locale.ROOT)
         .split(Regex("[^\\p{L}\\d]+"))
         .filter { it.length >= 3 && !it.all(Char::isDigit) && it !in STOP_TOKENS }
         .toSet()
@@ -510,8 +531,15 @@ object NotificationFilter {
         RegexOption.IGNORE_CASE,
     )
 
+    /** Fallback cues when a bank notification uses a rare local currency symbol not recognized by WalletParser. */
+    private val TRANSACTION_CUE_WITH_NUMBER = Regex(
+        "(?:paid|spent|payment|purchase|received|sent|refund|charged|debited|credited|transfer|added|platba|p[řr][íi]choz[íi]|odchoz[íi]|p[řr]evod|покупка|оплата|списание|зачисление|перевод|пополнение|возврат)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ANY_NUMBER = Regex("(?<!\\d)\\d+(?:[.,]\\d{1,2})?(?!\\d)")
+
     fun isNoiseChannel(source: CaptureSource, channelId: String?): Boolean {
-        val ch = channelId?.lowercase().orEmpty()
+        val ch = channelId?.lowercase(Locale.ROOT).orEmpty()
         if (ch.isEmpty()) return false
         return when (source) {
             CaptureSource.GOOGLE_WALLET -> ch.contains("offers") || ch.contains("rewards") || ch.contains("geofence") || ch.contains("promo")
@@ -526,9 +554,12 @@ object NotificationFilter {
         val combined = "$title\n$text"
         if (AUTH_OR_OTP.containsMatchIn(combined)) return true
         if (DECLINED.containsMatchIn(combined)) return true
-        // Every genuine payment, refund, income or transfer notification states an amount and currency.
-        if (parsed.amounts.isEmpty()) return true
-        return false
+        if (parsed.amounts.isNotEmpty()) return false
+        // Preserve Google Wallet card notifications even if an exotic currency symbol wasn't parsed locally.
+        if (source == CaptureSource.GOOGLE_WALLET && parsed.last4 != null && ANY_NUMBER.containsMatchIn(text)) return false
+        // Preserve bank notifications that explicitly describe a financial movement with a number.
+        if (source.isBankApp && TRANSACTION_CUE_WITH_NUMBER.containsMatchIn(combined) && ANY_NUMBER.containsMatchIn(combined)) return false
+        return true
     }
 }
 
@@ -538,7 +569,8 @@ object NotificationFilter {
  *   2. Exact repeats of a notification are dropped by id
  *   3. Related notifications from Google Wallet + its bank (or two banks on a transfer) arriving
  *      within 20s are bundled into ONE Hermes turn to share context (e.g. Revolut EUR->CZK) and
- *      prevent duplicate writes
+ *      prevent duplicate writes. Read-only debug captures and already-dispatched bundles are
+ *      strictly isolated from fresh captures.
  *   4. Late repeats within 120s (same source, or paired source already recorded in the same currency)
  *      are handed over read-only
  */
@@ -553,7 +585,7 @@ object CaptureRules {
     private val RECORDED_STATUSES = setOf("recorded", "matched", "updated")
     private val SILENT_STATUSES = setOf("duplicate", "ignored")
 
-    fun isSilentStatus(status: String?): Boolean = status?.lowercase() in SILENT_STATUSES
+    fun isSilentStatus(status: String?): Boolean = status?.lowercase(Locale.ROOT) in SILENT_STATUSES
 
     fun bankFamilyOf(capture: Capture, snapshot: Snapshot?): String? {
         capture.captureSource.bankFamily?.let { return it }
@@ -578,6 +610,9 @@ object CaptureRules {
 
     fun canBundle(a: Capture, b: Capture, snapshot: Snapshot?): Boolean {
         if (a.id == b.id || a.state != "queued" || b.state != "queued") return false
+        // Never mutate an already-dispatched retry bundle, and never mix read-only debug tests with real captures.
+        if (a.isDispatched || b.isDispatched || a.bundledWithId != null || b.bundledWithId != null) return false
+        if (a.readOnly != b.readOnly) return false
         if (a.source == b.source) return false
         if (abs(a.postedAt - b.postedAt) > BUNDLE_WINDOW_MS) return false
 
@@ -605,6 +640,7 @@ object CaptureRules {
         source: CaptureSource = CaptureSource.GOOGLE_WALLET,
         channelId: String? = null,
         now: Long = System.currentTimeMillis(),
+        readOnly: Boolean = false,
     ): Capture {
         val candidates = source.candidateWallets(snapshot)
         val cardWallet = snapshot?.account(store.walletForCard(parsed.last4))
@@ -639,6 +675,7 @@ object CaptureRules {
             channelId = channelId,
             amounts = parsed.amounts,
             readyAt = now + delayMs,
+            readOnly = readOnly,
         )
 
         if (source == CaptureSource.GOOGLE_WALLET && pinnedWallet == null) {
@@ -653,6 +690,7 @@ object CaptureRules {
         val amount = parsed.amount
         val related = amount != null && store.items.value.any { other ->
             if (other.id == id || other.state == "ignored" || other.state == "failed" || other.state == "merged") return@any false
+            if (other.readOnly != readOnly) return@any false
             if (other.hermesStatus == "needs_review") return@any false
             if (abs(other.postedAt - postedAt) > RELATED_WINDOW_MS) return@any false
 
@@ -682,12 +720,14 @@ object CaptureRules {
     /** Recent completed captures from the same bank family(ies), to give Hermes continuity across delayed notifications. */
     fun recentContext(bundle: List<Capture>, allCaptures: List<Capture>, snapshot: Snapshot?): List<Capture> {
         val bundleIds = bundle.map { it.id }.toSet()
+        val bundleReadOnly = bundle.any { it.readOnly }
         val families = bundle.mapNotNull { bankFamilyOf(it, snapshot) }.toSet()
         val maxPosted = bundle.maxOf { it.postedAt }
         return allCaptures
             .asSequence()
             .filter { other ->
                 other.id !in bundleIds &&
+                    other.readOnly == bundleReadOnly &&
                     other.answeredAt > 0 &&
                     other.state != "merged" &&
                     other.hermesStatus != "ignored" &&
@@ -765,11 +805,11 @@ object CaptureRules {
                     append("Resolve the wallet from moniq_get_finance_context according to the notification source.")
                 }
             }
-            if (ordered.all { it.possibleRepeat }) {
+            if (ordered.any { it.readOnly } || ordered.all { it.possibleRepeat }) {
                 append(
-                    "\nPOSSIBLE DUPLICATE: an equivalent event within 120 seconds has already been " +
-                        "dispatched or recorded. DO NOT CREATE or update any transaction in this run, even if the ledger " +
-                        "is still empty. Read-only reconciliation only. If the matching paid entry exists, report already recorded " +
+                    "\nPOSSIBLE DUPLICATE / READ-ONLY: an equivalent event within 120 seconds has already been " +
+                        "dispatched or recorded (or this is a read-only debug test). DO NOT CREATE or update any transaction in this run, " +
+                        "even if the ledger is still empty. Read-only reconciliation only. If the matching paid entry exists, report already recorded " +
                         "with ::status duplicate. Otherwise report that the earlier notification is processing; do not retry the write.",
                 )
             }
@@ -805,7 +845,7 @@ object CaptureRules {
             .find(reply)
             ?.groupValues
             ?.get(1)
-            ?.lowercase()
+            ?.lowercase(Locale.ROOT)
 
     /** Hermes's reply as the chat shows it: its words, minus the machine `::status` line of the skill. */
     fun readReply(reply: String): String =

@@ -41,8 +41,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.evgarct.moniq.R
 import com.evgarct.moniq.data.Snapshot
 import com.evgarct.moniq.data.TxInput
 import com.evgarct.moniq.domain.dayCounts
@@ -189,25 +191,27 @@ fun SettingsSheet(state: AppState, snapshot: Snapshot?, captures: List<Capture>,
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
                 T(email, sans(15), color = palette.mute, maxLines = 1)
 
-                SectionHeading("01", "Auto-capture", Modifier.padding(top = 32.dp, bottom = 12.dp))
+                SectionHeading("01", stringResource(R.string.settings_capture_section), Modifier.padding(top = 32.dp, bottom = 12.dp))
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                     PathIcon(Glyph.BELL)
                     Column(Modifier.weight(1f).padding(start = 14.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        T(if (listening) "Listening to Wallet & banks" else "Capture is off", sans(17, 500))
                         T(
-                            if (listening) "Hermes reads Google Wallet, Revolut, and Raiffeisenbank CZ & RU and records each transaction."
-                            else "Allow notification access so Moniq can read Wallet and bank notifications.",
+                            stringResource(if (listening) R.string.settings_capture_listening_title else R.string.settings_capture_off_title),
+                            sans(17, 500),
+                        )
+                        T(
+                            stringResource(if (listening) R.string.settings_capture_listening_body else R.string.settings_capture_off_body),
                             sans(14), color = palette.mute,
                         )
                     }
                 }
                 if (!listening) {
                     Spacer(Modifier.height(10.dp))
-                    PrimaryAction("Allow notification access") {
+                    PrimaryAction(stringResource(R.string.settings_capture_allow_access)) {
                         context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }
-                Label("Banks", Modifier.padding(top = 20.dp, bottom = 4.dp))
+                Label(stringResource(R.string.settings_capture_banks_label), Modifier.padding(top = 20.dp, bottom = 4.dp))
                 CaptureSource.bankSources.forEach { source ->
                     val matched = source.candidateWallets(snapshot)
                     val walletsText = if (matched.isNotEmpty()) {
@@ -224,7 +228,7 @@ fun SettingsSheet(state: AppState, snapshot: Snapshot?, captures: List<Capture>,
                     }
                 }
                 if (cards.isNotEmpty()) {
-                    Label("Wallet cards", Modifier.padding(top = 20.dp, bottom = 4.dp))
+                    Label(stringResource(R.string.settings_capture_cards_label), Modifier.padding(top = 20.dp, bottom = 4.dp))
                     cards.toSortedMap().forEach { (last4, walletId) ->
                         Row(Modifier.fillMaxWidth().height(50.dp), verticalAlignment = Alignment.CenterVertically) {
                             PathIcon(Glyph.CARD)
@@ -239,19 +243,21 @@ fun SettingsSheet(state: AppState, snapshot: Snapshot?, captures: List<Capture>,
                 }
                 val recent = captures.take(8)
                 if (recent.isNotEmpty()) {
-                    Label("Latest", Modifier.padding(top = 20.dp, bottom = 4.dp))
+                    Label(stringResource(R.string.settings_capture_latest_label), Modifier.padding(top = 20.dp, bottom = 4.dp))
                     recent.forEach { capture ->
                         val linkable = capture.state == "ignored" && capture.captureSource == CaptureSource.GOOGLE_WALLET && capture.last4 != null
-                        val status = when {
-                            capture.state == "recorded" && capture.hermesStatus == "needs_review" -> "Review"
-                            capture.state == "recorded" -> "In chat"
-                            capture.state == "queued" -> "Hermes…"
-                            capture.state == "duplicate" -> "Duplicate"
-                            capture.state == "merged" -> "Bundled"
-                            linkable -> "Link card"
-                            capture.state == "ignored" -> "Ignored"
-                            else -> "No answer"
-                        }
+                        val status = stringResource(
+                            when {
+                                capture.state == "recorded" && capture.hermesStatus == "needs_review" -> R.string.settings_capture_status_review
+                                capture.state == "recorded" -> R.string.settings_capture_status_in_chat
+                                capture.state == "queued" -> R.string.settings_capture_status_queued
+                                capture.state == "duplicate" -> R.string.settings_capture_status_duplicate
+                                capture.state == "merged" -> R.string.settings_capture_status_bundled
+                                linkable -> R.string.settings_capture_status_link_card
+                                capture.state == "ignored" -> R.string.settings_capture_status_ignored
+                                else -> R.string.settings_capture_status_no_answer
+                            },
+                        )
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(vertical = 4.dp)
                                 .then(if (linkable) Modifier.tap(scale = .98f) { linking = capture } else Modifier),

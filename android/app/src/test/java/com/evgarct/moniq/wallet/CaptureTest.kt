@@ -228,4 +228,51 @@ class CaptureTest {
         assertTrue(prompt.contains("Recent captures from this bank"))
         assertTrue(prompt.contains("status=needs_review"))
     }
+
+    @Test fun isolatesReadOnlyDebugCapturesAndFrozenDispatchesFromBundles() {
+        val realWallet = Capture(
+            id = "c-real", title = "BILLA", text = "7.68 € with Revolut Mastercard ••5583",
+            postedAt = 1_000_000L, merchant = "BILLA", amount = 7.68, currency = "EUR",
+            last4 = "5583", walletId = revolut.id, categoryId = null, state = "queued", reason = null,
+            possibleRepeat = false, source = CaptureSource.GOOGLE_WALLET.id, readOnly = false,
+        )
+        val debugRevolut = Capture(
+            id = "c-dbg", title = "BILLA", text = "Paid €7.68 (192.45 Kč) at BILLA",
+            postedAt = 1_002_000L, merchant = "BILLA", amount = 192.45, currency = "CZK",
+            last4 = null, walletId = null, categoryId = null, state = "queued", reason = null,
+            possibleRepeat = false, source = CaptureSource.REVOLUT.id,
+            amounts = listOf(Money(7.68, "EUR"), Money(192.45, "CZK")), readOnly = true,
+        )
+        // Debug capture must never bundle with a writable real capture.
+        assertFalse(CaptureRules.canBundle(realWallet, debugRevolut, snapshot))
+        // Two debug captures can bundle together for read-only E2E testing.
+        assertTrue(CaptureRules.canBundle(realWallet.copy(readOnly = true), debugRevolut, snapshot))
+        // Any readOnly member forces the read-only guard in the Hermes prompt.
+        assertTrue(CaptureRules.hermesPrompt(listOf(realWallet, debugRevolut), snapshot).contains("DO NOT CREATE"))
+
+        // Once a capture has been dispatched (frozen for retry), a late-arriving companion must not mutate it.
+        val dispatchedWallet = realWallet.copy(dispatchedKey = "moniq-wallet-c-real-abc", dispatchedPrompt = "frozen")
+        val realRevolut = debugRevolut.copy(readOnly = false)
+        assertFalse(CaptureRules.canBundle(dispatchedWallet, realRevolut, snapshot))
+    }
+
+    @Test fun preservesIsoCurrenciesLikeHkdSgdAndUnknownSymbolPayments() {
+        val hkd = WalletParser.parse("SHOP", "Paid 100 HKD at SHOP", CaptureSource.REVOLUT)
+        assertEquals(100.0, hkd.amount ?: 0.0, 0.001)
+        assertEquals("HKD", hkd.currency)
+        assertFalse(NotificationFilter.shouldDrop(CaptureSource.REVOLUT, "Revolut", "SHOP", "Paid 100 HKD at SHOP", hkd))
+
+        val sgd = WalletParser.parse("Revolut", "You received 100 SGD", CaptureSource.REVOLUT)
+        assertEquals(100.0, sgd.amount ?: 0.0, 0.001)
+        assertEquals("SGD", sgd.currency)
+        assertFalse(NotificationFilter.shouldDrop(CaptureSource.REVOLUT, "Revolut", "Revolut", "You received 100 SGD", sgd))
+
+        // Unknown non-ISO local symbol with a payment cue or Google Wallet card is still preserved.
+        val exoticBank = WalletParser.parse("Revolut", "Paid 100 XYZ at Local Shop", CaptureSource.REVOLUT)
+        assertTrue(exoticBank.amounts.isEmpty())
+        assertFalse(NotificationFilter.shouldDrop(CaptureSource.REVOLUT, "Revolut", "Revolut", "Paid 100 XYZ at Local Shop", exoticBank))
+
+        val exoticWallet = WalletParser.parse("Local Shop", "100 XYZ with Revolut Mastercard ••5583", CaptureSource.GOOGLE_WALLET)
+        assertFalse(NotificationFilter.shouldDrop(CaptureSource.GOOGLE_WALLET, null, "Local Shop", "100 XYZ with Revolut Mastercard ••5583", exoticWallet))
+    }
 }

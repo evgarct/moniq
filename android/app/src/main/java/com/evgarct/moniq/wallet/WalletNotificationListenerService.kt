@@ -17,6 +17,7 @@ import com.evgarct.moniq.MoniqApp
 import com.evgarct.moniq.data.ApiException
 import kotlinx.coroutines.delay
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -46,7 +47,7 @@ class WalletNotificationListenerService : NotificationListenerService() {
         if (title.isEmpty() && text.isEmpty()) return
 
         val channelId = sbn.notification.channelId
-        // A test notification is always handed over read-only, so a debug run can never write to the ledger.
+        // A test notification is always marked readOnly and isolated from writable bundles.
         ingest(applicationContext, title, text, sbn.postTime, source = source, channelId = channelId, readOnly = fromTest)
     }
 
@@ -92,12 +93,11 @@ class WalletNotificationListenerService : NotificationListenerService() {
             val snapshot = app.repo.cachedSnapshotBlocking()
             snapshot?.let(app.captures::seedCards)
             val now = System.currentTimeMillis()
-            val capture = CaptureRules.decide(parsed, id, title, text, postedAt, snapshot, app.captures, source, channelId, now)
-                .let { if (readOnly) it.copy(possibleRepeat = true) else it }
+            val capture = CaptureRules.decide(parsed, id, title, text, postedAt, snapshot, app.captures, source, channelId, now, readOnly)
             if (!app.captures.insert(capture)) return // the same notification delivered again
             if (capture.state == "queued") {
-                // If this notification pairs with an already-queued capture, tighten both readyAt
-                // timestamps so the combined bundle dispatches promptly instead of waiting out the full window.
+                // If this notification pairs with an already-queued (not yet dispatched) capture,
+                // tighten both readyAt timestamps so the bundle dispatches promptly.
                 val paired = app.captures.queued().filter { CaptureRules.canBundle(it, capture, snapshot) }
                 if (paired.isNotEmpty()) {
                     val fastReadyAt = now + CaptureRules.PAIRED_DELAY_MS
@@ -113,7 +113,15 @@ class WalletNotificationListenerService : NotificationListenerService() {
         /** Immediately dispatch a specific queued capture (e.g. after linking an unknown card in Settings). */
         fun enqueue(context: Context, captureId: String) {
             val app = context.applicationContext as MoniqApp
-            app.captures.update(captureId) { it.copy(readyAt = 0L) }
+            app.captures.update(captureId) {
+                it.copy(
+                    readyAt = 0L,
+                    bundledWithId = null,
+                    dispatchedKey = null,
+                    dispatchedPrompt = null,
+                    dispatchedMemberIds = emptyList(),
+                )
+            }
             enqueueDrain(context)
         }
 
@@ -135,7 +143,8 @@ class WalletNotificationListenerService : NotificationListenerService() {
 /**
  * Drains queued captures one bundle at a time, waiting out each capture's short coalesce window so
  * paired Google Wallet + bank notifications (or two legs of an own-wallet transfer) are sent in one
- * Hermes turn. Hermes is reachable only inside the tailnet, so network errors retry with backoff.
+ * Hermes turn. Before dispatching, the exact bundle, prompt, and idempotency key are persisted so
+ * network retries replay the identical request without mutating the bundle.
  */
 class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
@@ -144,17 +153,19 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         while (true) {
             val head = app.captures.queued().firstOrNull() ?: return Result.success()
 
-            // Wait out the short coalesce window in small steps so pairing wakes up quickly.
-            while (true) {
-                val current = app.captures.find(head.id) ?: break
-                if (current.state != "queued") break
-                val remaining = current.readyAt - System.currentTimeMillis()
-                if (remaining <= 0L) break
-                delay(minOf(remaining, 500L))
+            // Wait out the short coalesce window only for fresh (not yet dispatched) captures.
+            if (!head.isDispatched) {
+                while (true) {
+                    val current = app.captures.find(head.id) ?: break
+                    if (current.state != "queued" || current.isDispatched || current.bundledWithId != null) break
+                    val remaining = current.readyAt - System.currentTimeMillis()
+                    if (remaining <= 0L) break
+                    delay(minOf(remaining, 500L))
+                }
             }
 
             val freshHead = app.captures.find(head.id)
-            if (freshHead == null || freshHead.state != "queued") continue
+            if (freshHead == null || freshHead.state != "queued" || freshHead.bundledWithId != null) continue
 
             var snapshot = app.repo.cachedSnapshotBlocking()
             if (snapshot == null) {
@@ -163,11 +174,54 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             }
             snapshot?.let(app.captures::seedCards)
 
-            val companions = app.captures.queued().filter { CaptureRules.canBundle(freshHead, it, snapshot) }
-            val bundle = (listOf(freshHead) + companions).sortedBy { it.postedAt }
-            val primary = bundle.first()
-            val bundleIds = bundle.map { it.id }.toSet()
+            // Either replay an already-frozen in-flight bundle or freeze a new bundle before sending.
+            val bundle: List<Capture>
+            val primary: Capture
+            val prompt: String
+            val key: String
+            if (freshHead.dispatchedKey != null && freshHead.dispatchedPrompt != null) {
+                val members = freshHead.dispatchedMemberIds.mapNotNull { app.captures.find(it) }
+                bundle = members.ifEmpty { listOf(freshHead) }
+                primary = freshHead
+                prompt = freshHead.dispatchedPrompt
+                key = freshHead.dispatchedKey
+            } else {
+                val companions = app.captures.queued().filter { CaptureRules.canBundle(freshHead, it, snapshot) }
+                bundle = (listOf(freshHead) + companions).sortedBy { it.postedAt }
+                primary = bundle.first()
 
+                if (!app.net.hermesConfigured) {
+                    finishBundle(
+                        app, bundle, "failed", "failed",
+                        "Hermes is not configured in this build, so this payment was not recorded.",
+                        snapshot,
+                    )
+                    continue
+                }
+
+                // If this is a standalone Google Wallet capture whose linked wallet was deleted, ignore it.
+                if (bundle.size == 1 && primary.captureSource == CaptureSource.GOOGLE_WALLET && snapshot?.account(primary.walletId) == null) {
+                    app.captures.update(primary.id) { it.copy(state = "ignored", reason = "The card's wallet no longer exists") }
+                    continue
+                }
+
+                val recent = CaptureRules.recentContext(bundle, app.captures.items.value, snapshot)
+                prompt = CaptureRules.hermesPrompt(bundle, snapshot, recent)
+                key = "moniq-wallet-${primary.id}-${Integer.toHexString(prompt.hashCode())}"
+
+                // Persist the frozen dispatch BEFORE the network call so any retry replays the exact
+                // bundle, prompt, and idempotency key and never folds later notifications into it.
+                val memberIds = bundle.map { it.id }
+                app.captures.update(primary.id) {
+                    it.copy(dispatchedPrompt = prompt, dispatchedKey = key, dispatchedMemberIds = memberIds)
+                }
+                val companionIds = bundle.drop(1).map { it.id }.toSet()
+                if (companionIds.isNotEmpty()) {
+                    app.captures.updateMany(companionIds) { it.copy(bundledWithId = primary.id) }
+                }
+            }
+
+            val bundleIds = bundle.map { it.id }.toSet()
             if (!app.net.hermesConfigured) {
                 finishBundle(
                     app, bundle, "failed", "failed",
@@ -177,19 +231,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 continue
             }
 
-            // If this is a standalone Google Wallet capture whose linked wallet was deleted, ignore it.
-            if (bundle.size == 1 && primary.captureSource == CaptureSource.GOOGLE_WALLET && snapshot?.account(primary.walletId) == null) {
-                app.captures.update(primary.id) { it.copy(state = "ignored", reason = "The card's wallet no longer exists") }
-                continue
-            }
-
-            val recent = CaptureRules.recentContext(bundle, app.captures.items.value, snapshot)
-            val prompt = CaptureRules.hermesPrompt(bundle, snapshot, recent)
-
             try {
-                // One session per primary notification and one idempotency key per exact prompt:
-                // a retry after a lost answer replays Hermes's first reply instead of recording twice.
-                val key = "moniq-wallet-${primary.id}-${Integer.toHexString(prompt.hashCode())}"
                 val reply = app.net.hermesComplete("api-moniq-wallet-${primary.id.replace("-", "").take(20)}", key, prompt)
                 val status = CaptureRules.parseStatus(reply)
                 val message = CaptureRules.readReply(reply)
@@ -243,7 +285,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
 
         // Prefer home-currency amount from any bundled notification (e.g. Revolut's CZK alongside Wallet's EUR).
         val allAmounts = bundle.flatMap { it.amounts }
-            .distinctBy { "${it.currency}:${"%.2f".format(java.util.Locale.US, it.amount)}" }
+            .distinctBy { "${it.currency}:${"%.2f".format(Locale.US, it.amount)}" }
         val preferredCurrency = snapshot?.account(primary.walletId)?.currency
             ?: bundle.firstNotNullOfOrNull { it.captureSource.homeCurrency }
         val bestMoney = WalletParser.pickPrimaryAmount(allAmounts, preferredCurrency)
@@ -259,6 +301,9 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 amount = bestMoney?.amount ?: item.amount,
                 currency = bestMoney?.currency ?: item.currency,
                 amounts = allAmounts.ifEmpty { item.amounts },
+                dispatchedPrompt = null,
+                dispatchedKey = null,
+                dispatchedMemberIds = emptyList(),
             )
         }
         companions.forEach { companion ->
@@ -269,6 +314,9 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                     hermesStatus = hermesStatus,
                     reason = "Bundled with ${primary.captureSource.label}",
                     answeredAt = now,
+                    dispatchedPrompt = null,
+                    dispatchedKey = null,
+                    dispatchedMemberIds = emptyList(),
                 )
             }
         }

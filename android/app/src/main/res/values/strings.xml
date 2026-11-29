@@ -7,4 +7,21 @@
     <string name="tx_swipe_paid">Paid</string>
     <string name="tx_swipe_skip">Skip</string>
     <string name="channel_wallet_description">Transactions captured from Google Wallet, Revolut and Raiffeisenbank and recorded in Moniq</string>
+    <string name="settings_capture_section">Auto-capture</string>
+    <string name="settings_capture_listening_title">Listening to Wallet &amp; banks</string>
+    <string name="settings_capture_off_title">Capture is off</string>
+    <string name="settings_capture_listening_body">Hermes reads Google Wallet, Revolut, and Raiffeisenbank CZ &amp; RU and records each transaction.</string>
+    <string name="settings_capture_off_body">Allow notification access so Moniq can read Wallet and bank notifications.</string>
+    <string name="settings_capture_allow_access">Allow notification access</string>
+    <string name="settings_capture_banks_label">Banks</string>
+    <string name="settings_capture_cards_label">Wallet cards</string>
+    <string name="settings_capture_latest_label">Latest</string>
+    <string name="settings_capture_status_review">Review</string>
+    <string name="settings_capture_status_in_chat">In chat</string>
+    <string name="settings_capture_status_queued">Hermes…</string>
+    <string name="settings_capture_status_duplicate">Duplicate</string>
+    <string name="settings_capture_status_bundled">Bundled</string>
+    <string name="settings_capture_status_link_card">Link card</string>
+    <string name="settings_capture_status_ignored">Ignored</string>
+    <string name="settings_capture_status_no_answer">No answer</string>
 </resources>
