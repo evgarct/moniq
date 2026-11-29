@@ -17,6 +17,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -287,14 +289,23 @@ fun TxRow(
     val overdue = tx.status == "planned" && tx.occurredAt < today.iso()
     val editLabel = stringResource(R.string.tx_action_edit)
     val moreLabel = stringResource(R.string.tx_action_more)
+    val paidLabel = stringResource(R.string.tx_swipe_paid)
+    val skipLabel = stringResource(R.string.tx_swipe_skip)
 
-    BoxWithConstraints(modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier.fillMaxWidth().clipToBounds()) {
         val threshold = constraints.maxWidth * .28f
         val swipeable = onSwipeRight != null || onSwipeLeft != null
         if (swipeable && offset.value != 0f) {
+            // The row slides off a panel strip that names the action, so the drag reads as a gesture.
             val right = offset.value > 0
-            Box(Modifier.matchParentSize(), contentAlignment = if (right) Alignment.CenterStart else Alignment.CenterEnd) {
-                T(if (right) "Paid" else "Skip", sans(14, 500), color = if (armed != 0) palette.terraInk else palette.mute)
+            val tint = if (armed != 0) palette.terraInk else palette.mute
+            Row(
+                Modifier.matchParentSize().clip(RoundedCornerShape(14.dp)).background(palette.panel).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, if (right) Alignment.Start else Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PathIcon(if (right) Glyph.PAID else Glyph.SKIP, color = tint)
+                T(if (right) paidLabel else skipLabel, sans(14, 500), color = tint)
             }
         }
         Row(
@@ -302,6 +313,7 @@ fun TxRow(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .graphicsLayer { translationX = offset.value }
+                .background(palette.bg)
                 .then(
                     if (swipeable) Modifier.draggable(
                         orientation = Orientation.Horizontal,
