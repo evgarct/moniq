@@ -79,6 +79,10 @@ Right: category shown as plain muted text below the transaction title.
 
 # Repo Workflow Rules
 
+- **Spec Kit & Orca bots (`bot:Спекуля архитектор`, `Гравик курьер`)**: Spec Kit (`.specify/`, `.claude/skills/speckit-*`, `specs/`) is for larger features the owner wants specified first; see `docs/spec-driven-development.md`. Default entry is handing off the feature brief to the Orca bot `bot:Спекуля архитектор` (`orca orchestration send --to "bot:Спекуля архитектор" --type handoff --subject "<feature>" --body-file <brief.md>`), and Android phone builds go through `Гравик курьер`. The Claude Code speckit skills are manual-only (`disable-model-invocation`): never start the speckit flow for an ordinary fix or UI tweak. The constitution must mirror `AGENTS.md`, `docs/design.md` and the fintech handbook rather than add rules of its own, and every spec-driven feature still ends with the normal docs, verification, PR and merge gates.
+- Before starting any work in this repo (feature, fix, migration, MCP tool, or UI that shows or mutates money), invoke the `fintech-handbook` skill (`.claude/skills/fintech-handbook/SKILL.md`, distilled from https://w.pitula.me/fintech-engineering-handbook), state which of its rules apply, and re-check its pre-merge checklist before opening the PR.
+- After completing meaningful work in this repo, invoke the `instruction-retrospective` skill to review execution problems and update durable instructions.
+
 - Database changes are isolated-test-first: rebuild every migration twice on local Supabase in CI, seed synthetic personas, verify schema/RLS/grants/tenant isolation, then manually promote the exact verified commit. Never use production as the first migration target.
 - Local CI and optional staging databases contain synthetic personas only. Seed scripts must refuse production targets and may accept localhost only with an explicit `local-*` staging ref.
 - UI pull requests must change a focused Storybook story before application integration; CI enforces this through `npm run check:storybook-first`.
