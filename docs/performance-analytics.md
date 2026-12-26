@@ -54,6 +54,14 @@ Start with p95, not average. p95 shows the slow experience users actually feel w
 
 `/api/finance/snapshot` materializes recurring transactions for 18 months ahead. The reconciler prunes only non-overridden planned schedule occurrences beyond that horizon; paid, skipped, and manually overridden occurrences are kept as user history.
 
+## Disk IO Budget
+
+The database is tiny and served from memory, so a "running out of Disk IO Budget" email points at frequent small writes, not at slow reads. Any write, even one row, makes Postgres close and archive a full 16 MB WAL segment once per `archive_timeout` (2 minutes). A client that writes every few minutes around the clock therefore costs up to about 11 GB of WAL a day.
+
+To find the source, group Supabase `edge_logs` by path, then compare `pg_stat_user_tables.n_tup_upd` and `pg_stat_archiver.archived_count` over time.
+
+In December 2026 the source was `mcp_touch_api_key`: a keepalive client re-read the tool catalog through Evgenii Hub every 3 minutes, and each request rewrote `mcp_api_keys.last_used_at`. The function now writes at most once an hour per key, so "last used" in Settings can lag by up to an hour. Keep bookkeeping writes on request paths throttled in the same way. `supabase/tests/mcp_key_touch.sql` covers this.
+
 ## Next Optimization Targets
 
 After enough events are collected, optimize the slowest p95 path first:
