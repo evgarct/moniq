@@ -1,6 +1,5 @@
 package com.evgarct.moniq.wallet
 
-import androidx.work.WorkInfo
 import com.evgarct.moniq.data.Account
 import com.evgarct.moniq.data.Snapshot
 import org.junit.Assert.assertEquals
@@ -27,12 +26,6 @@ class CaptureTest {
         positions = emptyList(),
         defaultCurrency = "CZK",
     )
-
-    @Test fun queueWaitingOutItsBackoffRestartsButARunningTurnIsLeftAlone() {
-        assertTrue(CaptureRules.canRestartDrain(emptyList()))
-        assertTrue(CaptureRules.canRestartDrain(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED)))
-        assertFalse(CaptureRules.canRestartDrain(listOf(WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)))
-    }
 
     @Test fun unreachableHermesWarnsAfterMinutesAndGivesUpAfterAWeek() {
         val minute = 60_000L

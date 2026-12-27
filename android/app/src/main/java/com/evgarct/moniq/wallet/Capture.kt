@@ -1,7 +1,6 @@
 package com.evgarct.moniq.wallet
 
 import android.content.Context
-import androidx.work.WorkInfo
 import com.evgarct.moniq.BuildConfig
 import com.evgarct.moniq.data.Account
 import com.evgarct.moniq.data.Snapshot
@@ -597,9 +596,6 @@ object CaptureRules {
     fun shouldWarnUnreachable(postedAt: Long, now: Long): Boolean = now - postedAt >= UNREACHABLE_WARN_MS
 
     fun unreachableTooLong(postedAt: Long, now: Long): Boolean = now - postedAt >= UNREACHABLE_GIVE_UP_MS
-
-    /** The drain queue may be restarted unless one of its workers is in the middle of a Hermes turn. */
-    fun canRestartDrain(states: List<WorkInfo.State>): Boolean = WorkInfo.State.RUNNING !in states
 
     fun bankFamilyOf(capture: Capture, snapshot: Snapshot?): String? {
         capture.captureSource.bankFamily?.let { return it }
