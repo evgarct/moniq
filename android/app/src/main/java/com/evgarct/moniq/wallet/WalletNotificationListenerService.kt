@@ -10,12 +10,16 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.await
 import com.evgarct.moniq.BuildConfig
 import com.evgarct.moniq.MoniqApp
 import com.evgarct.moniq.data.ApiException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -106,7 +110,8 @@ class WalletNotificationListenerService : NotificationListenerService() {
                         item.copy(readyAt = minOf(item.readyAt, fastReadyAt))
                     }
                 }
-                enqueueDrain(context)
+                enqueueDrain(context) // durable first, then skip the backoff of an older stuck payment
+                app.resumeCaptures()
             }
         }
 
@@ -130,13 +135,33 @@ class WalletNotificationListenerService : NotificationListenerService() {
          * a time (eliminating Wallet-vs-Bank race conditions) while never dropping work that arrives
          * as an active worker is finishing.
          */
-        fun enqueueDrain(context: Context) {
+        fun enqueueDrain(context: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE): Operation {
             val request = OneTimeWorkRequestBuilder<CaptureWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(DRAIN_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            return WorkManager.getInstance(context).enqueueUniqueWork(DRAIN_WORK_NAME, policy, request)
         }
+
+        /**
+         * Restart a queue that is only sitting out its retry backoff (up to 5 hours, and newer
+         * payments wait behind it). Called when a network, such as the Tailscale VPN, comes back,
+         * when the app is opened, and after a new capture. A worker holds [drainLock] for as long as
+         * it talks to Hermes, so a running turn is never replaced; one that starts during the
+         * replacement is still waiting for the lock and has sent nothing.
+         */
+        suspend fun resumeDrain(context: Context) {
+            val app = context.applicationContext as MoniqApp
+            if (app.captures.queued().isEmpty() || !drainLock.tryLock()) return
+            try {
+                enqueueDrain(context, ExistingWorkPolicy.REPLACE).await()
+            } finally {
+                drainLock.unlock()
+            }
+        }
+
+        /** Held by the draining worker, or briefly while the queue is being replaced. */
+        internal val drainLock = Mutex()
     }
 }
 
@@ -147,7 +172,9 @@ class WalletNotificationListenerService : NotificationListenerService() {
  * network retries replay the identical request without mutating the bundle.
  */
 class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = WalletNotificationListenerService.drainLock.withLock { drain() }
+
+    private suspend fun drain(): Result {
         val app = applicationContext as MoniqApp
 
         while (true) {
@@ -233,6 +260,7 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
 
             try {
                 val reply = app.net.hermesComplete("api-moniq-wallet-${primary.id.replace("-", "").take(20)}", key, prompt)
+                Notifier.cancelUnreachable(applicationContext)
                 val status = CaptureRules.parseStatus(reply)
                 val message = CaptureRules.readReply(reply)
                 val state = when (status) {
@@ -257,9 +285,12 @@ class CaptureWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                     snapshot,
                 )
             } catch (_: IOException) {
-                val attempts = primary.attempts + 1
-                if (attempts < 20) {
-                    app.captures.updateMany(bundleIds) { it.copy(attempts = attempts) }
+                // Being offline is judged by age, not by attempts: reconnects and app opens retry freely.
+                val now = System.currentTimeMillis()
+                if (!CaptureRules.unreachableTooLong(primary.postedAt, now)) {
+                    if (CaptureRules.shouldWarnUnreachable(primary.postedAt, now)) {
+                        Notifier.hermesUnreachable(applicationContext, app.captures.queued().size)
+                    }
                     return Result.retry()
                 }
                 finishBundle(

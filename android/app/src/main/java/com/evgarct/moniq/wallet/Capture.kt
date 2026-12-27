@@ -587,6 +587,16 @@ object CaptureRules {
 
     fun isSilentStatus(status: String?): Boolean = status?.lowercase(Locale.ROOT) in SILENT_STATUSES
 
+    /** Tell the owner once a payment has waited this long; shorter gaps heal on their own. */
+    const val UNREACHABLE_WARN_MS = 5 * 60_000L
+
+    /** Keep trying an unreachable Hermes for a week before a payment is reported as not recorded. */
+    const val UNREACHABLE_GIVE_UP_MS = 7 * 24 * 60 * 60_000L
+
+    fun shouldWarnUnreachable(postedAt: Long, now: Long): Boolean = now - postedAt >= UNREACHABLE_WARN_MS
+
+    fun unreachableTooLong(postedAt: Long, now: Long): Boolean = now - postedAt >= UNREACHABLE_GIVE_UP_MS
+
     fun bankFamilyOf(capture: Capture, snapshot: Snapshot?): String? {
         capture.captureSource.bankFamily?.let { return it }
         val walletName = snapshot?.account(capture.walletId)?.name

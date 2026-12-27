@@ -197,6 +197,7 @@ private fun AppRoot(
     LifecycleResumeEffect(signedIn) {
         if (signedIn) {
             state.syncToday()
+            state.app.resumeCaptures()
             scope.launch { state.repo.refresh(silent = state.repo.snapshot.value != null) }
         }
         onPauseOrDispose { }

@@ -18,7 +18,32 @@ import com.evgarct.moniq.ui.MainActivity
 
 object Notifier {
     private const val CHANNEL = "wallet"
+    private const val UNREACHABLE_ID = 1
+    private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
     const val EXTRA_CAPTURE = "capture_id"
+
+    /** One quiet-updating notice while payments wait for Hermes; tapping opens Tailscale, the usual cause. */
+    fun hermesUnreachable(context: Context, waiting: Int) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val intent = context.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE) ?: Intent(context, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(
+            context, UNREACHABLE_ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val text = context.resources.getQuantityString(R.plurals.capture_unreachable_body, waiting, waiting)
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_moniq)
+            .setColor(context.getColor(R.color.terra))
+            .setContentTitle(context.getString(R.string.capture_unreachable_title))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        NotificationManagerCompat.from(context).notify(UNREACHABLE_ID, notification)
+    }
+
+    fun cancelUnreachable(context: Context) = NotificationManagerCompat.from(context).cancel(UNREACHABLE_ID)
 
     fun ensureChannel(context: Context) {
         val channel = NotificationChannel(CHANNEL, context.getString(R.string.channel_wallet_name), NotificationManager.IMPORTANCE_DEFAULT)
