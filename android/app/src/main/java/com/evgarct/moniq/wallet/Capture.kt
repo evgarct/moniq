@@ -1,6 +1,7 @@
 package com.evgarct.moniq.wallet
 
 import android.content.Context
+import androidx.work.WorkInfo
 import com.evgarct.moniq.BuildConfig
 import com.evgarct.moniq.data.Account
 import com.evgarct.moniq.data.Snapshot
@@ -586,6 +587,19 @@ object CaptureRules {
     private val SILENT_STATUSES = setOf("duplicate", "ignored")
 
     fun isSilentStatus(status: String?): Boolean = status?.lowercase(Locale.ROOT) in SILENT_STATUSES
+
+    /** Tell the owner once a payment has waited this long; shorter gaps heal on their own. */
+    const val UNREACHABLE_WARN_MS = 5 * 60_000L
+
+    /** Keep trying an unreachable Hermes for a week before a payment is reported as not recorded. */
+    const val UNREACHABLE_GIVE_UP_MS = 7 * 24 * 60 * 60_000L
+
+    fun shouldWarnUnreachable(postedAt: Long, now: Long): Boolean = now - postedAt >= UNREACHABLE_WARN_MS
+
+    fun unreachableTooLong(postedAt: Long, now: Long): Boolean = now - postedAt >= UNREACHABLE_GIVE_UP_MS
+
+    /** The drain queue may be restarted unless one of its workers is in the middle of a Hermes turn. */
+    fun canRestartDrain(states: List<WorkInfo.State>): Boolean = WorkInfo.State.RUNNING !in states
 
     fun bankFamilyOf(capture: Capture, snapshot: Snapshot?): String? {
         capture.captureSource.bankFamily?.let { return it }

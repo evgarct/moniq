@@ -1,5 +1,6 @@
 package com.evgarct.moniq.wallet
 
+import androidx.work.WorkInfo
 import com.evgarct.moniq.data.Account
 import com.evgarct.moniq.data.Snapshot
 import org.junit.Assert.assertEquals
@@ -26,6 +27,21 @@ class CaptureTest {
         positions = emptyList(),
         defaultCurrency = "CZK",
     )
+
+    @Test fun queueWaitingOutItsBackoffRestartsButARunningTurnIsLeftAlone() {
+        assertTrue(CaptureRules.canRestartDrain(emptyList()))
+        assertTrue(CaptureRules.canRestartDrain(listOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED)))
+        assertFalse(CaptureRules.canRestartDrain(listOf(WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED)))
+    }
+
+    @Test fun unreachableHermesWarnsAfterMinutesAndGivesUpAfterAWeek() {
+        val minute = 60_000L
+        val day = 24 * 60 * minute
+        assertFalse(CaptureRules.shouldWarnUnreachable(0, 4 * minute))
+        assertTrue(CaptureRules.shouldWarnUnreachable(0, 5 * minute))
+        assertFalse(CaptureRules.unreachableTooLong(0, 6 * day))
+        assertTrue(CaptureRules.unreachableTooLong(0, 7 * day))
+    }
 
     @Test fun resolvesAllFourPackagesAndWalletMappings() {
         assertEquals(CaptureSource.GOOGLE_WALLET, CaptureSource.fromPackage("com.google.android.apps.walletnfcrel"))

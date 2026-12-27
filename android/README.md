@@ -80,6 +80,15 @@ shown in the Hermes chat (labeled by source) and as a notification that opens th
 `::status duplicate` and `::status ignored`, which stay quiet in the chat/log without pushing a
 notification. The skill's trailing `::status` line is stripped before display.
 
+While Hermes is unreachable, payments stay queued for up to 7 days. The queue restarts straight away,
+skipping its retry backoff, when the default network changes (including Tailscale coming up), when the
+app is opened, or when a new payment arrives; a turn already running is never interrupted. After 5
+minutes of waiting, one notification says how many payments are held up and opens Tailscale on tap.
+
+Tailscale does not reconnect by itself after the phone restarts unless it is set as the always-on VPN:
+Android Settings → Network & internet → VPN → Tailscale (gear) → Always-on VPN. Leave "Block
+connections without VPN" off.
+
 To exercise the pipeline on a debug build (always handed over read-only, so it reaches Hermes without
 writing to the ledger):
 

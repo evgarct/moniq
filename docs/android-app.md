@@ -60,7 +60,12 @@ transfers, and debt payments on its own; its answer appears in the Hermes chat (
 except silent `duplicate` / `ignored` replies). See [`android/README.md`](../android/README.md) for the
 gates. This replaced the standalone `com.evgarct.moniqwallet` forwarder, the Hermes `wallet` webhook
 route with its filter script, and the Telegram reply. The `moniq-wallet-import` skill stays on the
-Hermes server (v3).
+Hermes server (v3); its `platforms` list must include the server's OS (`macos` since the move to the
+Mac), otherwise Hermes refuses to load it and improvises.
+
+Payments captured while Hermes is unreachable (usually Tailscale off after a phone restart) wait in the
+queue, are sent as soon as the connection returns, and are announced by one "Hermes is out of reach"
+notification after 5 minutes.
 
 ## Not in this version
 
